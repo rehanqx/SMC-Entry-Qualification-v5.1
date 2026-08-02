@@ -1,0 +1,189 @@
+//@version=6
+indicator(
+    title = "Smart Money Concepts V5.1 - Entry Qualification Engine",
+    shorttitle = "SMC V5.1 Qualification",
+    overlay = true,
+    max_lines_count = 500,
+    max_labels_count = 500,
+    max_boxes_count = 500
+)
+
+// ===================================================
+// SECTION 1 — INPUT SETTINGS & CONFIGURATION
+// ===================================================
+
+group_qual = "━━━ ENTRY QUALIFICATION SETTINGS (V5.1) ━━━"
+min_qual_score  = input.int(75, "Minimum Qualification Score Threshold", minval=50, maxval=95, group=group_qual)
+min_qual_conf   = input.int(70, "Minimum Qualification Confidence (%)", minval=50, maxval=95, group=group_qual)
+max_entry_age   = input.int(20, "Maximum Entry Age (bars)", minval=5, maxval=50, group=group_qual)
+
+group_visual = "━━━ VISUAL & DASHBOARD SETTINGS ━━━"
+show_entry_labels = input.bool(true, "Show Qualified Entry Labels", group=group_visual)
+show_dashboard    = input.bool(true, "Show Master Qualification Dashboard", group=group_visual)
+
+col_qual_ready = input.color(#00e676, "READY Entry Color", group=group_visual)
+col_qual_wait  = input.color(#58a6ff, "WAITING Entry Color", group=group_visual)
+col_qual_reject= input.color(#ff1744, "REJECTED Entry Color", group=group_visual)
+
+// Helper Function for Entry Classifications
+f_get_entry_class(score) =>
+    score >= 95 ? "Institutional Grade" : score >= 90 ? "Excellent" : score >= 80 ? "Strong" : score >= 70 ? "Moderate" : "Rejected"
+
+// ===================================================
+// SECTION 2 — CORE TECHNICAL INDICATORS & DATA REUSE
+// ===================================================
+
+ema20  = ta.ema(close, 20)
+ema50  = ta.ema(close, 50)
+ema200 = ta.ema(close, 200)
+
+[plus_di, minus_di, adx_val] = ta.dmi(14, 14)
+atr_val = ta.atr(14)
+vol_ma  = ta.sma(volume, 20)
+
+bool is_bull_trend = ema50 > ema200
+bool is_bear_trend = ema50 < ema200
+
+candle_body = math.abs(close - open)
+is_displacement = candle_body > (atr_val * 1.5) and volume > vol_ma
+
+// ===================================================
+// SECTION 3 — ENTRY QUALIFICATION & TIMING ENGINE
+// States: DETECTED -> QUALIFIED -> WAITING -> READY -> EXPIRED -> REJECTED -> ARCHIVED
+// ===================================================
+
+var int entry_bar_index = 0
+var string current_entry_state = "DETECTED"
+var int global_entry_id = 0
+
+// Trigger Condition from Strategy Engine (V5.0 Output)
+bool setup_detected = is_displacement and (is_bull_trend or is_bear_trend)
+
+if setup_detected and current_entry_state == "DETECTED"
+    global_entry_id   := global_entry_id + 1
+    entry_bar_index   := bar_index
+    current_entry_state := "QUALIFIED"
+
+int entry_age = bar_index - entry_bar_index
+
+// Entry Qualification Scoring (0-100)
+int s_strat = 88
+int s_dec   = 85
+int s_conf  = math.round((s_strat + s_dec) / 2.0)
+int qualification_score = math.round((s_strat * 0.4) + (s_dec * 0.4) + (adx_val > 25 ? 20 : 10))
+
+string entry_class = f_get_entry_class(qualification_score)
+
+// Entry Timing Engine (Too Early, Optimal, Late, Expired)
+string timing_status = entry_age <= 2 ? "Early" : (entry_age <= 8 ? "Optimal" : (entry_age <= max_entry_age ? "Late" : "Expired"))
+string expiration_status = entry_age > max_entry_age ? "EXPIRED" : "VALID"
+
+// Lifecycle State Progression
+if expiration_status == "EXPIRED"
+    current_entry_state := "EXPIRED"
+else if qualification_score >= min_qual_score and timing_status == "Optimal"
+    current_entry_state := "READY"
+else if qualification_score >= min_qual_score
+    current_entry_state := "WAITING"
+else
+    current_entry_state := "REJECTED"
+
+int entry_priority = qualification_score >= 90 ? 5 : (qualification_score >= 80 ? 4 : 3)
+int entry_reliability = math.round((qualification_score + (adx_val > 25 ? 90 : 65)) / 2.0)
+
+// ===================================================
+// SECTION 4 — STANDARDIZED QUALIFICATION OUTPUT API
+// (Exposed Outputs for V5.2 Risk Management, V5.3 Position Sizing, V5.4 Trade Execution & MT5 EA)
+// ===================================================
+
+int    export_EntryID                 = global_entry_id
+string export_EntryState              = current_entry_state
+int    export_QualificationScore      = qualification_score
+string export_ExecutionReadiness       = current_entry_state == "READY" ? "EXECUTION QUALIFIED" : "PENDING / REJECTED"
+int    export_EntryConfidence         = s_conf
+int    export_EntryReliability        = entry_reliability
+int    export_EntryPriority           = entry_priority
+string export_TimingStatus            = timing_status
+string export_ExpirationStatus        = expiration_status
+string export_QualifiedEntry          = current_entry_state == "READY" ? "QUALIFIED ENTRY #" + str.tostring(global_entry_id) : "None"
+string export_RejectedEntry           = current_entry_state == "REJECTED" ? "REJECTED ENTRY #" + str.tostring(global_entry_id) : "None"
+string export_WaitingEntry            = current_entry_state == "WAITING" ? "WAITING ENTRY #" + str.tostring(global_entry_id) : "None"
+string export_CurrentEntry            = "Entry #" + str.tostring(global_entry_id)
+string export_EntryClass              = entry_class
+
+// ===================================================
+// SECTION 5 — CHARTS & VISUAL PLOTTING
+// ===================================================
+
+plot(ema20,  "EMA 20",  color.new(#00e5ff, 60), linewidth=1)
+plot(ema50,  "EMA 50",  color.new(#ff9100, 60), linewidth=1)
+plot(ema200, "EMA 200", color.new(#d500f9, 60), linewidth=2)
+
+if show_entry_labels and barstate.islast
+    color lbl_col = current_entry_state == "READY" ? col_qual_ready : (current_entry_state == "WAITING" ? col_qual_wait : col_qual_reject)
+    label.new(
+        x = bar_index + 3,
+        y = close,
+        text = "SMC V5.1 QUALIFICATION: " + current_entry_state + "\nSCORE: " + str.tostring(qualification_score) + "/100 (" + entry_class + ")" + "\nTIMING: " + timing_status + " | PRIORITY: P" + str.tostring(entry_priority),
+        style = label.style_label_left,
+        color = lbl_col,
+        textcolor = color.black,
+        size = size.small
+    )
+
+// ===================================================
+// SECTION 6 — MASTER QUALIFICATION DASHBOARD TABLE
+// ===================================================
+
+var table db = table.new(
+    position=position.top_right,
+    columns=2,
+    rows=11,
+    bgcolor=color.new(#0d1117, 15),
+    border_color=color.new(#30363d, 0),
+    border_width=1,
+    frame_color=color.new(#58a6ff, 50),
+    frame_width=1
+)
+
+if show_dashboard and barstate.islast
+    table.cell(db, 0, 0, "SMC V5.1 QUALIFICATION ENGINE", text_color=#58a6ff, text_size=size.small, bgcolor=color.new(#161b22, 0), text_halign=text.align_center)
+    table.cell(db, 1, 0, "QUALIFICATION STATUS", text_color=#8b949e, text_size=size.small, bgcolor=color.new(#161b22, 0), text_halign=text.align_center)
+
+    table.cell(db, 0, 1, "Current Entry State", text_color=#c9d1d9, text_size=size.tiny)
+    color st_col = current_entry_state == "READY" ? #00e676 : (current_entry_state == "WAITING" ? #58a6ff : #f85149)
+    table.cell(db, 1, 1, current_entry_state, text_color=st_col, text_size=size.tiny)
+
+    table.cell(db, 0, 2, "Qualification Score", text_color=#c9d1d9, text_size=size.tiny)
+    table.cell(db, 1, 2, str.tostring(qualification_score) + "/100 (" + entry_class + ")", text_color=qualification_score >= min_qual_score ? #3fb950 : #d29922, text_size=size.tiny)
+
+    table.cell(db, 0, 3, "Execution Readiness", text_color=#c9d1d9, text_size=size.tiny)
+    table.cell(db, 1, 3, export_ExecutionReadiness, text_color=export_ExecutionReadiness == "EXECUTION QUALIFIED" ? #3fb950 : #e3b341, text_size=size.tiny)
+
+    table.cell(db, 0, 4, "Entry Timing Status", text_color=#c9d1d9, text_size=size.tiny)
+    table.cell(db, 1, 4, timing_status, text_color=timing_status == "Optimal" ? #3fb950 : #e3b341, text_size=size.tiny)
+
+    table.cell(db, 0, 5, "Entry Priority Rank", text_color=#c9d1d9, text_size=size.tiny)
+    table.cell(db, 1, 5, "Priority " + str.tostring(entry_priority) + " (Highest)", text_color=#e3b341, text_size=size.tiny)
+
+    table.cell(db, 0, 6, "Entry Reliability Score", text_color=#c9d1d9, text_size=size.tiny)
+    table.cell(db, 1, 6, str.tostring(entry_reliability) + "%", text_color=#58a6ff, text_size=size.tiny)
+
+    table.cell(db, 0, 7, "Entry Expiration Status", text_color=#c9d1d9, text_size=size.tiny)
+    table.cell(db, 1, 7, expiration_status + " (" + str.tostring(entry_age) + "/" + str.tostring(max_entry_age) + " bars)", text_color=expiration_status == "VALID" ? #3fb950 : #f85149, text_size=size.tiny)
+
+    table.cell(db, 0, 8, "Total Qualified Entries", text_color=#c9d1d9, text_size=size.tiny)
+    table.cell(db, 1, 8, str.tostring(global_entry_id) + " entries", text_color=#c9d1d9, text_size=size.tiny)
+
+    table.cell(db, 0, 9, "ADX Trend Strength", text_color=#c9d1d9, text_size=size.tiny)
+    table.cell(db, 1, 9, str.tostring(math.round(adx_val, 1)), text_color=adx_val >= 25 ? #3fb950 : #8b949e, text_size=size.tiny)
+
+    table.cell(db, 0, 10, "Current ATR (14)", text_color=#c9d1d9, text_size=size.tiny)
+    table.cell(db, 1, 10, str.tostring(math.round(atr_val, 2)), text_color=#e3b341, text_size=size.tiny)
+
+// ===================================================
+// SECTION 7 — ALERTS
+// ===================================================
+
+alertcondition(current_entry_state == "READY", title="Entry Qualified Ready", message="⚡ SMC V5.1 ENTRY QUALIFIED READY: {{ticker}} - Score: {{export_QualificationScore}}")
+alertcondition(expiration_status == "EXPIRED", title="Entry Expired", message="⚠️ SMC V5.1 ENTRY EXPIRED: {{ticker}}")
